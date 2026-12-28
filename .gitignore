@@ -1,0 +1,10 @@
+*.exe
+*.pdb
+*.user
+*.zip
+authok
+card.png
+.vs/
+bin/
+obj/
+
