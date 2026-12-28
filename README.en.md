@@ -2,7 +2,7 @@
 
 Press **F8** in a Windows text field to translate between Chinese and English. The translation replaces your draft. A small window translates it back so you can check the meaning before you send.
 
-[Download for Windows x64](https://github.com/superming2026/LightTranslate/releases/download/v1.0.1-beta.1/LightTranslate-Windows-x64-1.0.1-beta.1.zip) · [中文说明](README.md) · [Report an issue](https://github.com/superming2026/LightTranslate/issues)
+[Download for Windows x64](https://github.com/superming2026/LightTranslate/raw/refs/tags/v1.0.1-beta.1/dist/LightTranslate-Windows-x64-1.0.1-beta.1.zip) · [中文说明](README.md) · [Report an issue](https://github.com/superming2026/LightTranslate/issues)
 
 ## Try it
 

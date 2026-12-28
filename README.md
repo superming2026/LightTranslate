@@ -2,7 +2,7 @@
 
 在 Windows 输入框里写中文，按 **F8** 换成英文。右下角会显示英文重新翻回的中文，方便你在发送前核对意思。英文也能翻成中文。
 
-**[下载 Windows 免安装版](https://github.com/superming2026/LightTranslate/releases/download/v1.0.1-beta.1/LightTranslate-Windows-x64-1.0.1-beta.1.zip)**　·　[版本说明](https://github.com/superming2026/LightTranslate/releases/tag/v1.0.1-beta.1)　·　[English](README.en.md)　·　[反馈问题](https://github.com/superming2026/LightTranslate/issues)
+**[下载 Windows 免安装版](https://github.com/superming2026/LightTranslate/raw/refs/tags/v1.0.1-beta.1/dist/LightTranslate-Windows-x64-1.0.1-beta.1.zip)**　·　[版本说明](https://github.com/superming2026/LightTranslate/releases/tag/v1.0.1-beta.1)　·　[English](README.en.md)　·　[反馈问题](https://github.com/superming2026/LightTranslate/issues)
 
 Windows 10 / 11 x64　·　Chrome 138+　·　下载语言包后可离线使用　·　无需 API 密钥
 
