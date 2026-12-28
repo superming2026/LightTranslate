@@ -1,124 +1,85 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
-using System.Reflection;
-using System.Web.Script.Serialization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
-using System.Collections.Generic;
-using Microsoft.Win32;
-
+using System.Reflection;
+using System.Web.Script.Serialization;
 namespace Light {
 class Engine : IDisposable {
- readonly object gate=new object();
- readonly TcpListener server;
- readonly string html,host;
- string token;
- public string Key="F8";
- volatile bool closed;
- DateTime seen=DateTime.MinValue;
- bool ready;
- class Request {
-  internal string id=Guid.NewGuid().ToString("N"),text;
-  internal bool en,claimed;
-  internal TaskCompletionSource<string> answer=new TaskCompletionSource<string>();
+ public string Key="F8",En,Back;
+ public int ForwardMs,BackMs;
+ Process process;
+ string active;
+ int generation;
+ bool tested;
+ bool disposed;
+ readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);
+ public bool Ready{get{return tested&&Alive;}}
+ public bool CanStart{get{return !String.IsNullOrEmpty(active);}}
+ bool Alive{get{try{return process!=null&&!process.HasExited;}catch{return false;}}}
+ public void Cancel(){Interlocked.Increment(ref generation);}
+ internal static string Script(){
+  using(var r=Assembly.GetExecutingAssembly().GetManifestResourceStream("worker.py"))
+  using(var m=new MemoryStream()){r.CopyTo(m);return Convert.ToBase64String(m.ToArray());}
  }
- Request job;
- public Action OnReady;
- public bool Ready { get { lock(gate)return ready&&(DateTime.UtcNow-seen).TotalSeconds<24; } }
- public Engine(){
-  using(var sr=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("engine.html")))html=sr.ReadToEnd();
-  for(int i=0;i<10;i++){
-   try{server=new TcpListener(IPAddress.Loopback,37941+i);server.ExclusiveAddressUse=true;server.Start(12);break;}
-   catch(SocketException){if(i==9)throw;}
+ internal static Process Spawn(string dir){
+  var si=new ProcessStartInfo(Path.Combine(dir,"python.exe"),"-I -B -u -c \"import sys,base64;exec(compile(base64.b64decode(sys.stdin.buffer.readline()),'local_worker','exec'))\""){
+   UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=dir,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
+  var p=new Process{StartInfo=si};
+  p.ErrorDataReceived+=(s,a)=>{};p.Start();p.BeginErrorReadLine();p.StandardInput.AutoFlush=true;return p;
+ }
+ internal static async Task<object[]> Read(Process p,int ms){
+  var line=p.StandardOutput.ReadLineAsync();
+  if(await Task.WhenAny(line,Task.Delay(ms))!=line)throw new TimeoutException("本地翻译超时，请分段重试。");
+  var s=await line;if(String.IsNullOrWhiteSpace(s))throw new IOException("引擎已退出。请检查运行组件或点修复。");
+  return new JavaScriptSerializer().Deserialize<object[]>(s);
+ }
+ async Task Warm(string dir){
+  Stop();if(disposed)throw new ObjectDisposedException("engine");
+  process=Spawn(dir);
+  await process.StandardInput.WriteLineAsync(Script());
+  var a=await Read(process,55000);
+  if(a.Length<5||(string)a[0]!="ready"){
+   if(a.Length>=3){
+    var part=(string)a[1];
+    if(part=="runtime")throw new IOException("运行组件未加载。请检查 VC++ x64 运行库，再点修复。");
+    throw new IOException((part=="zh_en"?"中译英":part=="en_zh"?"英译中":"双向自检")+"未通过（"+a[2]+"），请点修复。");
+   }
+   throw new IOException("引擎响应异常。");
   }
-  host="127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port;Renew();
-  var thread=new Thread(Accept){IsBackground=true};thread.Start();
+  En=(string)a[1];Back=(string)a[2];ForwardMs=Convert.ToInt32(a[3]);BackMs=Convert.ToInt32(a[4]);
+  active=dir;tested=true;
  }
- internal string Renew(){
-  lock(gate){ready=false;token=Guid.NewGuid().ToString("N");Cancel();return "http://"+host+"/#"+token;}
+ public async Task Launch(string dir){
+  await gate.WaitAsync();
+  try{await Warm(dir);}catch{Stop();throw;}finally{gate.Release();}
  }
- public void Launch(){
-  string pf=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-  string x86=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-  string app=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-  string path=new[]{pf,x86,app}.Select(x=>Path.Combine(x,@"Google\Chrome\Application\chrome.exe")).FirstOrDefault(File.Exists);
-  if(path==null)throw new Exception("没有找到桌面版 Google Chrome。请安装或更新 Chrome 后重试。");
-  Process.Start(new ProcessStartInfo(path,"--app="+Renew()+" --window-size=580,660"){UseShellExecute=true});
- }
- public void Cancel(){lock(gate){if(job!=null)job.answer.TrySetCanceled();job=null;Monitor.PulseAll(gate);}}
  public async Task<string> Translate(string text,bool en){
-  Request req=new Request{text=text,en=en};
-  lock(gate){if(!Ready||job!=null)throw new Exception("引擎未就绪，请从托盘菜单重连。");job=req;Monitor.PulseAll(gate);}
+  int g=generation;await gate.WaitAsync();
   try{
-   var t=req.answer.Task;
-   if(await Task.WhenAny(t,Task.Delay(15000))!=t)throw new TimeoutException("翻译超时。请按 "+Key+" 重试，或从托盘重连。");
-   string output=await t;
-   if(String.IsNullOrWhiteSpace(output)||output.Length>30000||output.Contains("\0"))throw new Exception("没有得到有效译文，请分段重试。");
-   return output;
-  }finally{lock(gate)if(job==req)job=null;}
- }
- void Accept(){
-  var slots=new SemaphoreSlim(10);
-  while(!closed){
-   try{var c=server.AcceptTcpClient();if(!slots.Wait(0)){c.Close();continue;}
-    ThreadPool.QueueUserWorkItem(_=>{try{using(c)Serve(c);}catch{}finally{slots.Release();}});
-   }catch{if(!closed)Thread.Sleep(80);}
-  }
- }
- static void Send(Stream s,string status,string mime,string data){
-  byte[] bytes=Encoding.UTF8.GetBytes(data);
-  string header="HTTP/1.1 "+status+"\r\nContent-Type: "+mime+"; charset=utf-8\r\nContent-Length: "+bytes.Length+
-   "\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'\r\n\r\n";
-  byte[] h=Encoding.ASCII.GetBytes(header);s.Write(h,0,h.Length);s.Write(bytes,0,bytes.Length);
- }
- void Serve(TcpClient c){
-  c.NoDelay=true;c.ReceiveTimeout=3000;c.SendTimeout=2000;
-  var s=c.GetStream();var buf=new byte[16384];int n=0;
-  while(n<buf.Length){int b=s.ReadByte();if(b<0)return;buf[n++]=(byte)b;if(n>=4&&buf[n-4]==13&&buf[n-3]==10&&buf[n-2]==13&&b==10)break;}
-  if(n==buf.Length)return;
-  var lines=Encoding.ASCII.GetString(buf,0,n).Split(new[]{"\r\n"},StringSplitOptions.RemoveEmptyEntries);
-  string[] line=lines[0].Split(' ');if(line.Length!=3)return;
-  var hdr=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-  foreach(var l in lines.Skip(1)){int at=l.IndexOf(':');if(at>0)hdr[l.Substring(0,at)]=l.Substring(at+1).Trim();}
-  if(hdr["Host"]!=host)return;
-  if(line[0]=="GET"&&line[1]=="/"){Send(s,"200 OK","text/html",html);return;}
-  if(line[0]!="POST"||!hdr.ContainsKey("Content-Length")){Send(s,"403 Forbidden","application/json","{}");return;}
-  int size;if(!int.TryParse(hdr["Content-Length"],out size)||size<0||size>200000)return;
-  byte[] data=new byte[size];int count=0;
-  while(count<size){int got=s.Read(data,count,size-count);if(got==0)return;count+=got;}
-  string key;
-  if(!hdr.TryGetValue("X-Light",out key)||key!=token||!hdr.ContainsKey("Origin")||hdr["Origin"]!="http://"+host){
-   Send(s,"403 Forbidden","application/json","{}");return;}
-  var json=new JavaScriptSerializer();var reply=ProcessMessage(line[1],key,json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(data)));
-  Send(s,"200 OK","application/json",json.Serialize(reply));
- }
- object ProcessMessage(string route,string key,Dictionary<string,object> body){
-  lock(gate){
-   if(key!=token)return new{stop=true};
-   seen=DateTime.UtcNow;
-   if(route=="/hello")return new{key=Key};
-   if(route=="/ready"){
-    ready=true;if(OnReady!=null)ThreadPool.QueueUserWorkItem(_=>OnReady());return new{key=Key};
+   if(g!=generation)throw new OperationCanceledException();
+   if(!Ready){
+    if(!CanStart)throw new Exception("请先完成离线配置。");
+    await Task.Run(()=>Packages.Check(active));await Warm(active);
    }
-   if(route=="/take"){
-    if(job==null||job.claimed)Monitor.Wait(gate,5500);
-    if(key!=token||closed)return new{stop=true};
-    seen=DateTime.UtcNow;
-    if(job!=null&&!job.claimed){job.claimed=true;return new{id=job.id,text=job.text,toEnglish=job.en};}
-   }
-   if(route=="/done"&&job!=null&&job.claimed&&job.id==(string)body["id"]){
-    var done=job;job=null;
-    if((bool)body["error"])done.answer.TrySetException(new Exception("本地翻译失败，请缩短句子或重连引擎。"));
-    else done.answer.TrySetResult((string)body["output"]);
-   }
-   return new{};
-  }
+   var p=process;
+   await p.StandardInput.WriteLineAsync((en?"E ":"C ")+Convert.ToBase64String(Encoding.UTF8.GetBytes(text)));
+   object[] result=await Read(p,24000);
+   if(g!=generation)throw new OperationCanceledException();
+   if(result.Length<2||(string)result[0]!="result")throw new InvalidDataException("本句无法完整翻译，请分段重试。");
+   string s=(string)result[1];
+   if(String.IsNullOrWhiteSpace(s)||s.Length>30000||s.IndexOf('\0')>=0)throw new InvalidDataException("译文无效。");
+   return s;
+  }catch(OperationCanceledException){throw;}catch(InvalidDataException){throw;}catch{Stop();throw;}finally{gate.Release();}
  }
- public void Dispose(){closed=true;Cancel();server.Stop();}
+ void Stop(){
+  tested=false;var p=process;process=null;
+  if(p==null)return;
+  try{p.StandardInput.Close();if(!p.WaitForExit(120))p.Kill();}catch{}finally{p.Dispose();}
+ }
+ public void Dispose(){disposed=true;Cancel();Stop();}
 }
 }

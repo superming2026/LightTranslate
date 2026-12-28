@@ -10,7 +10,7 @@ using System.Windows.Forms;
 using System.Windows.Automation;
 
 namespace Light {
-class Field {
+partial class Field {
  [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int code);
  [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
@@ -65,7 +65,13 @@ class Field {
  }
  internal static Field Read(IntPtr target){
   if(GetForegroundWindow()!=target||target==IntPtr.Zero)throw new Exception("窗口已切换，已停止操作。");
-  var f=ReadElement(target,AutomationElement.FocusedElement);
+  var element=AutomationElement.FocusedElement;
+  Field f;
+  try{f=ReadElement(target,element);}
+  catch(UnsupportedField){
+   if(!WeChatAllowed(target,element))throw;
+   return new Field{window=target,id=ChatFocus(target),selection=""};
+  }
   if(GetForegroundWindow()!=target)throw new Exception("窗口已切换，已停止操作。");
   return f;
  }
@@ -81,7 +87,7 @@ class Field {
    if(readOnly is bool&&!(bool)readOnly)editable=true;
   }
   if((kind!=ControlType.Edit&&kind!=ControlType.Document&&kind!=ControlType.ComboBox&&!(editable&&tp!=null))||!editable)
-   throw new Exception("无法确认是可编辑的输入框。请点进输入区后再试。");
+   throw new UnsupportedField();
   var f=new Field{window=target,id=el.Current.ProcessId+"-"+String.Join(".",el.GetRuntimeId()),selection=""};
   if(tp!=null){
    var doc=tp.DocumentRange;
@@ -112,11 +118,13 @@ class Field {
   return f;
  }
  static readonly SemaphoreSlim reading=new SemaphoreSlim(1,1);
- internal static async Task<Field> Snapshot(IntPtr target){
+ internal static async Task<Field> Snapshot(IntPtr target,Func<bool> valid=null){
   if(!reading.Wait(0))throw new Exception("上一个输入框暂时没有响应，请稍后再试。");
   var task=Task.Run(()=>{try{return Read(target);}finally{reading.Release();}});
   if(await Task.WhenAny(task,Task.Delay(1800))!=task)throw new Exception("读取输入框超时，原文保持不变。");
-  return await task;
+  var result=await task;
+  if(result.whole==null)await ChatRead(result,valid??(()=>true));
+  return result;
  }
  static DataObject SaveClipboard(){
   var saved=new DataObject();var cur=Clipboard.GetDataObject();
@@ -135,13 +143,14 @@ class Field {
   uint first=GetClipboardSequenceNumber();
   var saved=SaveClipboard();
   if(!valid()||first!=GetClipboardSequenceNumber()||GetForegroundWindow()!=f.window)throw new Exception("输入或剪贴板已变化，未替换。");
-  if(saved==null){TypeLine(f,output,valid);await Task.Delay(200);return;}
+  if(saved==null){if(f.id.StartsWith("wx:"))throw new Exception("剪贴板已变化，微信原文保留。");TypeLine(f,output,valid);await Task.Delay(200);return;}
   var obj=new DataObject();obj.SetText(Plain(output).Replace("\n","\r\n"));
   obj.SetData("ExcludeClipboardContentFromMonitorProcessing",false,new System.IO.MemoryStream(new byte[]{1,0,0,0}));
   Clipboard.SetDataObject(obj,true,3,15);
   uint seq=GetClipboardSequenceNumber();
   try{
    if(!valid()||Modifiers()||GetForegroundWindow()!=f.window)throw new Exception("目标已变化，取消写入。");
+   if(f.id.StartsWith("wx:")&&ChatFocus(f.window)!=f.id)throw new Exception("微信焦点已变，取消写入。");
    if(f.Part)Shortcut(86);else Shortcut(65,86);
    await Task.Delay(260);
   }finally{
