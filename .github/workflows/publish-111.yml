@@ -1,0 +1,18 @@
+name: Publish 1.1.1 beta
+on:
+  push:
+    branches: [main]
+    paths: ['dist/LightTranslate-Windows-1.1.1-beta.zip']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create v1.1.1-beta.1 dist/LightTranslate-Windows-1.1.1-beta.zip --target "$GITHUB_SHA" --prerelease --title "轻译 LightTranslate 1.1.1 Beta 1" --notes-file RELEASE-1.1.1.md
